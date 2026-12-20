@@ -113,7 +113,7 @@ export function generateReportExcel(r: ReportPayload, filename?: string): void {
     ['قيمة المسلّم', r.summary.deliveredValue],
     [],
     ['معدل المرتجع', rate(r.summary.returnRate)],
-    ['الطلبات المرتجعة والملغاة', r.summary.returns],
+    ['الطلبات المرتجعة', r.summary.returns],
     ['قيمة المرتجع', r.summary.returnsValue],
     [],
     ['قيد التنفيذ', r.summary.inTransit],

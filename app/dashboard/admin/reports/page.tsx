@@ -90,7 +90,10 @@ function computeStats(orders: Order[]): PeriodStats {
   const cancelled = orders.filter(o => o.status === 'cancelled')
 
   const resolved     = delivered.length + returned.length + cancelled.length
-  const returnsCount = returned.length + cancelled.length
+  // Return rate counts real returns only: cancelled orders never reached the
+  // customer, so they are left out of both sides of the rate.
+  const returnsCount = returned.length
+  const shippedOut   = delivered.length + returned.length
   const grossValue   = sumTotal(orders)
 
   return {
@@ -100,11 +103,11 @@ function computeStats(orders: Order[]): PeriodStats {
     delivered: delivered.length, deliveredValue: sumTotal(delivered),
     returned:  returned.length,  returnedValue:  sumTotal(returned),
     cancelled: cancelled.length, cancelledValue: sumTotal(cancelled),
-    returnsCount,                returnsValue:   sumTotal(returned) + sumTotal(cancelled),
+    returnsCount,                returnsValue:   sumTotal(returned),
     resolved,
     inTransit: orders.length - resolved,
     successRate: resolved ? Math.round((delivered.length / resolved) * 100) : null,
-    returnRate:  resolved ? Math.round((returnsCount / resolved) * 100) : null,
+    returnRate:  shippedOut ? Math.round((returnsCount / shippedOut) * 100) : null,
     avgOrderValue: orders.length ? Math.round(grossValue / orders.length) : 0,
     collected: orders.reduce((s, o) => s + Number(o.amount_paid), 0),
   }
@@ -229,7 +232,7 @@ export default function ReportsPage() {
       const row = map.get(name) ?? { name, total: 0, delivered: 0, returns: 0, deliveredValue: 0, returnsValue: 0 }
       row.total++
       if (o.status === 'delivered') { row.delivered++; row.deliveredValue += Number(o.total) }
-      if (o.status === 'returned' || o.status === 'cancelled') { row.returns++; row.returnsValue += Number(o.total) }
+      if (o.status === 'returned') { row.returns++; row.returnsValue += Number(o.total) }
       map.set(name, row)
     }
     return Array.from(map.values())
@@ -268,7 +271,7 @@ export default function ReportsPage() {
     return ['اورجانيك', 'ممول'].map(src => {
       const list = current.orders.filter(o => o.source === src)
       const delivered = list.filter(o => o.status === 'delivered').length
-      const returns   = list.filter(o => o.status === 'returned' || o.status === 'cancelled').length
+      const returns   = list.filter(o => o.status === 'returned').length
       const resolved  = delivered + returns
       return {
         src,
@@ -487,8 +490,8 @@ export default function ReportsPage() {
                   <span className="font-bold text-amber-600">{formatCurrency(current.returnsValue)}</span>
                 </div>
                 <div className="flex justify-between text-[11px] text-gray-400 pt-0.5">
-                  <span>مرتجع {current.returned}</span>
                   <span>ملغي {current.cancelled}</span>
+                  <span>غير محسوب في المعدل</span>
                 </div>
               </div>
             </div>

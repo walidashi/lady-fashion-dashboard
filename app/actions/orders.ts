@@ -14,11 +14,6 @@ function adminClient() {
   )
 }
 
-async function getActorName(supabase: Awaited<ReturnType<typeof createClient>>, userId: string) {
-  const { data } = await supabase.from('profiles').select('full_name').eq('id', userId).single()
-  return data?.full_name ?? ''
-}
-
 async function logChange(params: {
   orderId: string
   orderNumber: string
@@ -301,25 +296,51 @@ export async function confirmOrder(orderId: string) {
   return { success: true, warnings }
 }
 
+// ── Role checks ─────────────────────────────────────────────────────────────
+//
+// Order writes are admin-only in RLS, so an update from an employee's session
+// matches zero rows *without* an error. Every status action below therefore
+// checks the role up front and uses .select('id') to log, notify and sync
+// only the rows that really changed.
+
+type ServerClient = Awaited<ReturnType<typeof createClient>>
+
+const NOT_ALLOWED = 'غير مصرح'
+const NOT_UPDATED = 'الطلب ماتعدلش، اعمل تحديث للصفحة وجرب تاني'
+const VALID_STATUSES = new Set(Object.keys(STATUS_LABELS_AR))
+
+async function getStaff(supabase: ServerClient) {
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return null
+  const { data: profile } = await supabase.from('profiles').select('full_name, role').eq('id', user.id).single()
+  if (!profile || (profile.role !== 'admin' && profile.role !== 'employee')) return null
+  return { id: user.id, name: (profile.full_name ?? '') as string, role: profile.role as 'admin' | 'employee' }
+}
+
+async function getAdmin(supabase: ServerClient) {
+  const staff = await getStaff(supabase)
+  return staff?.role === 'admin' ? staff : null
+}
+
+/** Update one order through the admin's own session; error if no row changed. */
+async function updateOne(supabase: ServerClient, orderId: string, patch: Record<string, unknown>) {
+  const { data, error } = await supabase.from('orders').update(patch).eq('id', orderId).select('id')
+  if (error) return error.message
+  if (!data?.length) return NOT_UPDATED
+  return null
+}
+
 export async function acceptOrder(orderId: string, estimatedDelivery: string) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return { error: 'غير مصرح' }
+  const actor = await getAdmin(supabase)
+  if (!actor) return { error: NOT_ALLOWED }
 
-  const [meta, userName] = await Promise.all([
-    fetchOrderMeta(orderId),
-    getActorName(supabase, user.id),
-  ])
-
-  const { error } = await supabase
-    .from('orders')
-    .update({ status: 'preparing', estimated_delivery: estimatedDelivery })
-    .eq('id', orderId)
-
-  if (error) return { error: error.message }
+  const meta = await fetchOrderMeta(orderId)
+  const err = await updateOne(supabase, orderId, { status: 'preparing', estimated_delivery: estimatedDelivery })
+  if (err) return { error: err }
 
   if (meta) {
-    await logChange({ orderId, orderNumber: meta.order_number, fromStatus: meta.status, toStatus: 'preparing', userId: user.id, userName })
+    await logChange({ orderId, orderNumber: meta.order_number, fromStatus: meta.status, toStatus: 'preparing', userId: actor.id, userName: actor.name })
     await notifyOrderOwner({ createdBy: meta.created_by, orderNumber: meta.order_number, toStatus: 'preparing' })
   }
 
@@ -330,31 +351,24 @@ export async function acceptOrder(orderId: string, estimatedDelivery: string) {
 
 export async function setMigrated(orderId: string, migrated: boolean) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return { error: 'غير مصرح' }
+  if (!(await getAdmin(supabase))) return { error: NOT_ALLOWED }
 
-  const { error } = await supabase.from('orders').update({ migrated }).eq('id', orderId)
-
-  if (error) return { error: error.message }
+  const err = await updateOne(supabase, orderId, { migrated })
+  if (err) return { error: err }
   revalidatePath('/dashboard/admin')
   return { success: true }
 }
 
 export async function markOrderReady(orderId: string) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return { error: 'غير مصرح' }
+  const actor = await getAdmin(supabase)
+  if (!actor) return { error: NOT_ALLOWED }
 
-  const [meta, userName] = await Promise.all([
-    fetchOrderMeta(orderId),
-    getActorName(supabase, user.id),
-  ])
+  const meta = await fetchOrderMeta(orderId)
+  const err = await updateOne(supabase, orderId, { status: 'ready' })
+  if (err) return { error: err }
 
-  const { error } = await supabase.from('orders').update({ status: 'ready' }).eq('id', orderId)
-
-  if (error) return { error: error.message }
-
-  if (meta) await logChange({ orderId, orderNumber: meta.order_number, fromStatus: meta.status, toStatus: 'ready', userId: user.id, userName })
+  if (meta) await logChange({ orderId, orderNumber: meta.order_number, fromStatus: meta.status, toStatus: 'ready', userId: actor.id, userName: actor.name })
 
   const warnings = await syncAfter([{ id: orderId, from: meta?.status ?? null, to: 'ready' }])
   revalidatePath('/dashboard/admin')
@@ -363,23 +377,15 @@ export async function markOrderReady(orderId: string) {
 
 export async function shipOrder(orderId: string, shippingCompanyId: string, shippingCompanyName: string) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return { error: 'غير مصرح' }
+  const actor = await getAdmin(supabase)
+  if (!actor) return { error: NOT_ALLOWED }
 
-  const [meta, userName] = await Promise.all([
-    fetchOrderMeta(orderId),
-    getActorName(supabase, user.id),
-  ])
-
-  const { error } = await supabase
-    .from('orders')
-    .update({ status: 'shipped', shipping_company_id: shippingCompanyId, shipping_company_name: shippingCompanyName })
-    .eq('id', orderId)
-
-  if (error) return { error: error.message }
+  const meta = await fetchOrderMeta(orderId)
+  const err = await updateOne(supabase, orderId, { status: 'shipped', shipping_company_id: shippingCompanyId, shipping_company_name: shippingCompanyName })
+  if (err) return { error: err }
 
   if (meta) {
-    await logChange({ orderId, orderNumber: meta.order_number, fromStatus: meta.status, toStatus: 'shipped', userId: user.id, userName, note: shippingCompanyName })
+    await logChange({ orderId, orderNumber: meta.order_number, fromStatus: meta.status, toStatus: 'shipped', userId: actor.id, userName: actor.name, note: shippingCompanyName })
     await notifyOrderOwner({ createdBy: meta.created_by, orderNumber: meta.order_number, toStatus: 'shipped', note: shippingCompanyName })
   }
 
@@ -390,20 +396,15 @@ export async function shipOrder(orderId: string, shippingCompanyId: string, ship
 
 export async function deliverOrder(orderId: string) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return { error: 'غير مصرح' }
+  const actor = await getAdmin(supabase)
+  if (!actor) return { error: NOT_ALLOWED }
 
-  const [meta, userName] = await Promise.all([
-    fetchOrderMeta(orderId),
-    getActorName(supabase, user.id),
-  ])
-
-  const { error } = await supabase.from('orders').update({ status: 'delivered' }).eq('id', orderId)
-
-  if (error) return { error: error.message }
+  const meta = await fetchOrderMeta(orderId)
+  const err = await updateOne(supabase, orderId, { status: 'delivered' })
+  if (err) return { error: err }
 
   if (meta) {
-    await logChange({ orderId, orderNumber: meta.order_number, fromStatus: meta.status, toStatus: 'delivered', userId: user.id, userName })
+    await logChange({ orderId, orderNumber: meta.order_number, fromStatus: meta.status, toStatus: 'delivered', userId: actor.id, userName: actor.name })
     await notifyOrderOwner({ createdBy: meta.created_by, orderNumber: meta.order_number, toStatus: 'delivered' })
   }
 
@@ -414,33 +415,51 @@ export async function deliverOrder(orderId: string) {
 
 export async function setIsReturned(orderId: string, value: boolean) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return { error: 'غير مصرح' }
+  if (!(await getAdmin(supabase))) return { error: NOT_ALLOWED }
 
-  const { error } = await supabase.from('orders').update({ is_returned: value }).eq('id', orderId)
-
-  if (error) return { error: error.message }
+  const err = await updateOne(supabase, orderId, { is_returned: value })
+  if (err) return { error: err }
   revalidatePath('/dashboard/admin')
   return { success: true }
 }
 
+/** Statuses an employee may still cancel from, before the order is prepared. */
+const EMPLOYEE_CANCELLABLE = ['new', 'confirmed']
+
+/**
+ * Admins cancel any order. Employees may cancel only their own orders while
+ * they are new or confirmed; since RLS lets only admins update orders, that
+ * write goes through the service role after the checks, like confirmOrder.
+ */
 export async function cancelOrder(orderId: string) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return { error: 'غير مصرح' }
+  const actor = await getStaff(supabase)
+  if (!actor) return { error: NOT_ALLOWED }
 
-  const [meta, userName] = await Promise.all([
-    fetchOrderMeta(orderId),
-    getActorName(supabase, user.id),
-  ])
+  let meta: { order_number: string; status: string; created_by: string } | null
+  if (actor.role === 'admin') {
+    meta = await fetchOrderMeta(orderId)
+    const err = await updateOne(supabase, orderId, { status: 'cancelled' })
+    if (err) return { error: err }
+  } else {
+    const { data: order } = await supabase.from('orders')
+      .select('order_number, status, created_by').eq('id', orderId).maybeSingle()
+    if (!order) return { error: 'الطلب غير موجود' }
+    if (order.created_by !== actor.id) return { error: 'تقدري تلغي الطلبات اللي انتي ضفتيها بس' }
+    if (!EMPLOYEE_CANCELLABLE.includes(order.status)) return { error: 'الطلب دخل التجهيز، كلمي الأدمن عشان يلغيه' }
 
-  const { error } = await supabase.from('orders').update({ status: 'cancelled' }).eq('id', orderId)
-
-  if (error) return { error: error.message }
+    const { data: updated, error } = await adminClient().from('orders')
+      .update({ status: 'cancelled' }).eq('id', orderId).in('status', EMPLOYEE_CANCELLABLE).select('id')
+    if (error) return { error: error.message }
+    if (!updated?.length) return { error: 'حالة الطلب اتغيرت، اعمل تحديث للصفحة' }
+    meta = order
+  }
 
   if (meta) {
-    await logChange({ orderId, orderNumber: meta.order_number, fromStatus: meta.status, toStatus: 'cancelled', userId: user.id, userName })
-    await notifyOrderOwner({ createdBy: meta.created_by, orderNumber: meta.order_number, toStatus: 'cancelled' })
+    await logChange({ orderId, orderNumber: meta.order_number, fromStatus: meta.status, toStatus: 'cancelled', userId: actor.id, userName: actor.name })
+    if (meta.created_by && meta.created_by !== actor.id) {
+      await notifyOrderOwner({ createdBy: meta.created_by, orderNumber: meta.order_number, toStatus: 'cancelled' })
+    }
   }
 
   const warnings = await syncAfter([{ id: orderId, from: meta?.status ?? null, to: 'cancelled' }])
@@ -496,34 +515,35 @@ export async function bulkImportOrders(rows: ImportOrderRow[]) {
 
 export async function bulkShipOrders(orderIds: string[], companyId: string, companyName: string) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return { error: 'غير مصرح' }
+  const actor = await getAdmin(supabase)
+  if (!actor) return { error: NOT_ALLOWED }
 
   const admin = adminClient()
-  const [{ data: ordersData }, userName] = await Promise.all([
-    admin.from('orders').select('id, order_number, status').in('id', orderIds),
-    getActorName(supabase, user.id),
-  ])
+  const { data: ordersData } = await admin.from('orders').select('id, order_number, status').in('id', orderIds)
 
-  const { error } = await supabase
+  const { data: updatedRows, error } = await supabase
     .from('orders')
     .update({ status: 'shipped', shipping_company_id: companyId, shipping_company_name: companyName })
     .in('id', orderIds)
+    .select('id')
 
   if (error) return { error: error.message }
+  const updatedIds = new Set((updatedRows ?? []).map(r => r.id))
+  if (!updatedIds.size) return { error: NOT_UPDATED }
+  const changed = (ordersData ?? []).filter(o => updatedIds.has(o.id))
 
-  if (ordersData?.length) {
+  if (changed.length) {
     await admin.from('order_status_logs').insert(
-      ordersData.map(o => ({
+      changed.map(o => ({
         order_id: o.id, order_number: o.order_number,
         from_status: o.status, to_status: 'shipped',
-        changed_by: user.id, changed_by_name: userName,
+        changed_by: actor.id, changed_by_name: actor.name,
         note: companyName,
       }))
     )
   }
 
-  const warnings = await syncAfter((ordersData ?? []).map(o => ({ id: o.id, from: o.status, to: 'shipped' })))
+  const warnings = await syncAfter(changed.map(o => ({ id: o.id, from: o.status, to: 'shipped' })))
   revalidatePath('/dashboard/admin')
   return { success: true, warnings }
 }
@@ -532,17 +552,21 @@ export async function revertOrdersSnapshot(
   snapshots: Array<{ id: string; status: string; shipping_company_id: string | null; shipping_company_name: string | null }>
 ) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return { error: 'غير مصرح' }
+  const actor = await getAdmin(supabase)
+  if (!actor) return { error: NOT_ALLOWED }
+  if (!snapshots.length) return { success: true, warnings: [] }
+  if (snapshots.some(s => !VALID_STATUSES.has(s.status))) return { error: 'حالة غير صحيحة' }
 
   const admin = adminClient()
-  const [{ data: currentOrders }, userName] = await Promise.all([
-    admin.from('orders').select('id, order_number, status').in('id', snapshots.map(s => s.id)),
-    getActorName(supabase, user.id),
-  ])
+  const { data: currentOrders } = await admin.from('orders').select('id, order_number, status').in('id', snapshots.map(s => s.id))
+
+  // Only revert orders that exist; an upsert must never create a new row.
+  const existing = new Set((currentOrders ?? []).map(o => o.id))
+  const toRevert = snapshots.filter(s => existing.has(s.id))
+  if (!toRevert.length) return { error: NOT_UPDATED }
 
   const { error } = await admin.from('orders').upsert(
-    snapshots.map(s => ({
+    toRevert.map(s => ({
       id: s.id, status: s.status,
       shipping_company_id: s.shipping_company_id,
       shipping_company_name: s.shipping_company_name,
@@ -552,19 +576,18 @@ export async function revertOrdersSnapshot(
 
   if (error) return { error: error.message }
 
+  const targetStatus = new Map(toRevert.map(s => [s.id, s.status]))
   if (currentOrders?.length) {
-    const targetMap = new Map(snapshots.map(s => [s.id, s.status]))
     await admin.from('order_status_logs').insert(
       currentOrders.map(o => ({
         order_id: o.id, order_number: o.order_number,
-        from_status: o.status, to_status: targetMap.get(o.id) ?? o.status,
-        changed_by: user.id, changed_by_name: userName,
+        from_status: o.status, to_status: targetStatus.get(o.id) ?? o.status,
+        changed_by: actor.id, changed_by_name: actor.name,
         note: 'تراجع',
       }))
     )
   }
 
-  const targetStatus = new Map(snapshots.map(s => [s.id, s.status]))
   const warnings = await syncAfter((currentOrders ?? []).map(o => ({
     id: o.id, from: o.status, to: targetStatus.get(o.id) ?? o.status,
   })))
@@ -574,30 +597,31 @@ export async function revertOrdersSnapshot(
 
 export async function bulkUpdateStatus(orderIds: string[], status: string) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return { error: 'غير مصرح' }
+  const actor = await getAdmin(supabase)
+  if (!actor) return { error: NOT_ALLOWED }
+  if (!VALID_STATUSES.has(status)) return { error: 'حالة غير صحيحة' }
 
   const admin = adminClient()
-  const [{ data: ordersData }, userName] = await Promise.all([
-    admin.from('orders').select('id, order_number, status').in('id', orderIds),
-    getActorName(supabase, user.id),
-  ])
+  const { data: ordersData } = await admin.from('orders').select('id, order_number, status').in('id', orderIds)
 
-  const { error } = await supabase.from('orders').update({ status }).in('id', orderIds)
+  const { data: updatedRows, error } = await supabase.from('orders').update({ status }).in('id', orderIds).select('id')
 
   if (error) return { error: error.message }
+  const updatedIds = new Set((updatedRows ?? []).map(r => r.id))
+  if (!updatedIds.size) return { error: NOT_UPDATED }
+  const changed = (ordersData ?? []).filter(o => updatedIds.has(o.id))
 
-  if (ordersData?.length) {
+  if (changed.length) {
     await admin.from('order_status_logs').insert(
-      ordersData.map(o => ({
+      changed.map(o => ({
         order_id: o.id, order_number: o.order_number,
         from_status: o.status, to_status: status,
-        changed_by: user.id, changed_by_name: userName,
+        changed_by: actor.id, changed_by_name: actor.name,
       }))
     )
   }
 
-  const warnings = await syncAfter((ordersData ?? []).map(o => ({ id: o.id, from: o.status, to: status })))
+  const warnings = await syncAfter(changed.map(o => ({ id: o.id, from: o.status, to: status })))
   revalidatePath('/dashboard/admin')
   return { success: true, warnings }
 }

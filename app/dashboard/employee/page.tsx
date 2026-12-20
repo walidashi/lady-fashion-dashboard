@@ -143,7 +143,7 @@ export default function EmployeeOrdersPage() {
                             <PhoneCall className="w-4 h-4" />
                           </button>
                         )}
-                        {order.status !== 'delivered' && order.status !== 'cancelled' && order.status !== 'ready' && (
+                        {(order.status === 'new' || order.status === 'confirmed') && (
                           <button
                             onClick={() => handleCancel(order.id)}
                             title="إلغاء الطلب"
