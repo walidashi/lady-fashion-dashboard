@@ -57,6 +57,24 @@ function verifyShopifyHmac(rawBody: Buffer, shopifyHmac: string | null): boolean
   }
 }
 
+// Sizes as they appear in Shopify variant titles (S, M, XL, 2XL, FREE, 38…).
+const SIZE_RE = /^(x{0,3}s|m|x{0,3}l|\dx{1,2}l|\d{2}|free|one size|فري)$/i
+
+/**
+ * The store's variants are "Color / Size" (e.g. "Black / M"). Pick each part
+ * by what it looks like, so a product with the options the other way round
+ * (or with only one option) still lands in the right field.
+ */
+function parseVariant(variantTitle: string | null): { color: string; size: string } {
+  const parts = (variantTitle ?? '').split(' / ').map(p => p.trim()).filter(Boolean)
+  if (parts.length === 0) return { color: '-', size: '-' }
+  if (parts.length === 1) {
+    return SIZE_RE.test(parts[0]) ? { color: '-', size: parts[0] } : { color: parts[0], size: '-' }
+  }
+  if (SIZE_RE.test(parts[0]) && !SIZE_RE.test(parts[1])) return { color: parts[1], size: parts[0] }
+  return { color: parts[0], size: parts[1] }
+}
+
 function buildProducts(lineItems: ShopifyLineItem[]): { text: string; total: number; count: number } {
   let total = 0
   let count = 0
@@ -68,10 +86,7 @@ function buildProducts(lineItems: ShopifyLineItem[]): { text: string; total: num
     total += price * qty
     count += qty
 
-    // Parse color / size from variant_title (e.g. "Blue / Large")
-    const parts = (item.variant_title ?? '').split(' / ')
-    const size  = parts[0]?.trim() || '-'
-    const color = parts[1]?.trim() || '-'
+    const { color, size } = parseVariant(item.variant_title)
 
     for (let i = 0; i < qty; i++) {
       blocks.push(

@@ -95,7 +95,9 @@ export default function AdminOrdersPage() {
     if (!undoSnapshot) return
     if (undoTimer.current) clearTimeout(undoTimer.current)
     setUndoSnapshot(null)
-    showSyncWarnings(await revertOrdersSnapshot(undoSnapshot.orders))
+    const result = await revertOrdersSnapshot(undoSnapshot.orders)
+    if (result.error) alert(result.error)
+    showSyncWarnings(result)
     fetchOrders()
   }
 
@@ -259,12 +261,20 @@ export default function AdminOrdersPage() {
 
   const handleSetMigrated = async (orderId: string, value: boolean) => {
     setOrders(prev => prev.map(o => o.id === orderId ? { ...o, migrated: value } : o))
-    await setMigrated(orderId, value)
+    const result = await setMigrated(orderId, value)
+    if (result.error) {
+      alert(result.error)
+      setOrders(prev => prev.map(o => o.id === orderId ? { ...o, migrated: !value } : o))
+    }
   }
 
   const handleSetIsReturned = async (orderId: string, value: boolean) => {
     setOrders(prev => prev.map(o => o.id === orderId ? { ...o, is_returned: value } : o))
-    await setIsReturned(orderId, value)
+    const result = await setIsReturned(orderId, value)
+    if (result.error) {
+      alert(result.error)
+      setOrders(prev => prev.map(o => o.id === orderId ? { ...o, is_returned: !value } : o))
+    }
   }
 
   const handleConfirm = async (orderId: string) => {
@@ -284,13 +294,17 @@ export default function AdminOrdersPage() {
 
   const handleDeliver = async (orderId: string) => {
     if (!confirm('تأكيد: تم تسليم هذا الطلب؟')) return
-    showSyncWarnings(await deliverOrder(orderId))
+    const result = await deliverOrder(orderId)
+    if (result.error) alert(result.error)
+    showSyncWarnings(result)
     fetchOrders()
   }
 
   const handleCancel = async (orderId: string) => {
     if (!confirm('تأكيد: إلغاء هذا الطلب؟')) return
-    showSyncWarnings(await cancelOrder(orderId))
+    const result = await cancelOrder(orderId)
+    if (result.error) alert(result.error)
+    showSyncWarnings(result)
     fetchOrders()
   }
 
@@ -305,7 +319,9 @@ export default function AdminOrdersPage() {
     const label = BULK_STATUS_OPTIONS.find(o => o.value === status)?.label ?? status
     if (!confirm(`تغيير حالة ${selected.size} طلب إلى "${label}"؟`)) return
     saveUndo(`${selected.size} طلب → ${label}`)
-    showSyncWarnings(await bulkUpdateStatus(Array.from(selected), status))
+    const result = await bulkUpdateStatus(Array.from(selected), status)
+    if (result.error) { alert(result.error); setUndoSnapshot(null) }
+    showSyncWarnings(result)
     setSelected(new Set())
     fetchOrders()
   }

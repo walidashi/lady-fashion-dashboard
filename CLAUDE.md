@@ -48,5 +48,5 @@ Matches LadyFashion_Joker.xlsx — 14 columns right-to-left:
 
 1. Create Supabase project → copy URL + anon key to `.env.local`
 2. Run `supabase/schema.sql` in Supabase SQL Editor
-3. Create user accounts via Supabase Auth dashboard (set `role` in `raw_user_meta_data`)
+3. Create user accounts from Settings in the dashboard (new sign-ups always start as `employee`; change the role there; for the very first admin, set `role = 'admin'` on their row in `profiles`)
 4. `npm run dev` to start
