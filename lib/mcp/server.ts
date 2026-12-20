@@ -35,7 +35,8 @@ For the ERP books (Lady Fashion ERP connector):
 - cancelled_orders with was_shipped=true were already invoiced: they need a return too.
 - courier_report → what each shipping company owes (COD) and what is still with them.
 - prepaid_payments → transfers received before shipping (money already in a wallet).
-Return rate (معدل المرتجع) = returned ÷ (delivered + returned); cancelled orders are left out.`
+Return rate (معدل المرتجع) = returned ÷ (delivered + returned) and success rate = 100 − return rate;
+cancelled orders are left out of both.`
 
 // ── Supabase ────────────────────────────────────────────────────────────────
 
@@ -478,8 +479,8 @@ export function buildServer(): McpServer {
 
   server.registerTool('orders_summary', {
     title: 'Orders summary',
-    description: 'Orders CREATED in the date range: counts and values by status, success rate, return rate '
-      + '(returned ÷ (delivered + returned), cancelled left out), by source, by shipping company, by payment method, '
+    description: 'Orders CREATED in the date range: counts and values by status, success and return rate '
+      + '(both over delivered + returned, cancelled left out), by source, by shipping company, by payment method, '
       + 'and the top products. Same numbers as the dashboard reports page.',
     inputSchema: { ...dateArgs, top: z.number().int().min(1).max(50).optional().describe('How many top products (default 10)') },
     annotations: READ_ONLY,
@@ -498,7 +499,8 @@ export function buildServer(): McpServer {
       range: { from: r.from, to: r.to },
       totals: totals(orders),
       by_status: Object.fromEntries(Object.entries(by).map(([k, v]) => [label(k), totals(v)])),
-      success_rate_pct: resolved ? Math.round((n('delivered') / resolved) * 100) : null,
+      // Same base as the reports page: delivered + returned, so the two add up to 100%.
+      success_rate_pct: shippedOut ? 100 - Math.round((n('returned') / shippedOut) * 100) : null,
       return_rate_pct: shippedOut ? Math.round((n('returned') / shippedOut) * 100) : null,
       in_progress: orders.length - resolved,
       by_source: Object.fromEntries(Object.entries(groupBy(orders, o => o.source ?? '')).map(([k, v]) => [k, v.length])),
