@@ -106,7 +106,9 @@ function computeStats(orders: Order[]): PeriodStats {
     returnsCount,                returnsValue:   sumTotal(returned),
     resolved,
     inTransit: orders.length - resolved,
-    successRate: resolved ? Math.round((delivered.length / resolved) * 100) : null,
+    // Success and return rates share one base (delivered + returned), so the
+    // two always add up to 100%.
+    successRate: shippedOut ? 100 - Math.round((returnsCount / shippedOut) * 100) : null,
     returnRate:  shippedOut ? Math.round((returnsCount / shippedOut) * 100) : null,
     avgOrderValue: orders.length ? Math.round(grossValue / orders.length) : 0,
     collected: orders.reduce((s, o) => s + Number(o.amount_paid), 0),
