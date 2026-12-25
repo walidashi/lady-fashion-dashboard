@@ -12,7 +12,7 @@ Full Next.js 16 + Supabase dashboard for Lady Fashion clothing brand. Employees 
 
 ## Roles
 
-- `employee` — adds orders, views own orders only
+- `employee` — adds orders, views and edits all orders, cancels any order while it is `new` or `confirmed`
 - `admin` — views all orders, accepts, ships, exports Excel
 
 ## Order Status Flow

@@ -235,25 +235,43 @@ export async function createOrder(payload: CreateOrderPayload) {
   return { success: true }
 }
 
+/** The only columns the edit form may change; never status, owner or shipping. */
+const EDITABLE_FIELDS = [
+  'order_number', 'customer_name', 'mobile', 'address', 'products', 'products_total',
+  'shipping_cost', 'total', 'amount_paid', 'remaining', 'items_count', 'notes',
+  'payment_method', 'source', 'order_type', 'returned_products', 'returned_products_total',
+] as const
+
+/**
+ * Edits an order's details. Any employee or admin can edit any order they can
+ * see, whoever added it. RLS lets only admins update orders, so the write goes
+ * through the service role after the checks, limited to EDITABLE_FIELDS.
+ */
 export async function updateOrder(orderId: string, payload: CreateOrderPayload) {
   const supabase = await createClient()
-  const { data: { user } } = await supabase.auth.getUser()
-  if (!user) return { error: 'غير مصرح' }
+  const actor = await getStaff(supabase)
+  if (!actor) return { error: NOT_ALLOWED }
 
-  const update: Record<string, unknown> = withShopifyName(payload)
+  // Read through the user's own client: staff can only edit orders they can see.
+  const { data: current } = await supabase.from('orders').select('*').eq('id', orderId).maybeSingle()
+  if (!current) return { error: 'الطلب غير موجود' }
+
+  const update: Record<string, unknown> = Object.fromEntries(
+    EDITABLE_FIELDS.filter(field => field in payload).map(field => [field, payload[field]])
+  )
   if ('shopify_order_name' in payload) {
     const name = normalizeShopifyName(payload.shopify_order_name)
-    const { data: current } = await adminClient().from('orders')
-      .select('shopify_order_name').eq('id', orderId).maybeSingle()
-    if (current && (current.shopify_order_name ?? null) !== name) {
+    if ((current.shopify_order_name ?? null) !== name) {
       // Number changed: forget the old link so the sync looks it up again.
       Object.assign(update, { shopify_order_name: name, shopify_order_gid: null, shopify_customer_gid: null })
     }
   }
 
-  const { error } = await supabase.from('orders').update(update).eq('id', orderId)
+  const { data: updated, error } = await adminClient().from('orders')
+    .update(update).eq('id', orderId).select('id')
 
   if (error) return { error: error.message }
+  if (!updated?.length) return { error: NOT_UPDATED }
   revalidatePath('/dashboard/employee')
   revalidatePath('/dashboard/admin')
   return { success: true }
@@ -427,8 +445,8 @@ export async function setIsReturned(orderId: string, value: boolean) {
 const EMPLOYEE_CANCELLABLE = ['new', 'confirmed']
 
 /**
- * Admins cancel any order. Employees may cancel only their own orders while
- * they are new or confirmed; since RLS lets only admins update orders, that
+ * Admins cancel any order. Employees may cancel any order, whoever added it,
+ * while it is new or confirmed; since RLS lets only admins update orders, that
  * write goes through the service role after the checks, like confirmOrder.
  */
 export async function cancelOrder(orderId: string) {
@@ -445,7 +463,6 @@ export async function cancelOrder(orderId: string) {
     const { data: order } = await supabase.from('orders')
       .select('order_number, status, created_by').eq('id', orderId).maybeSingle()
     if (!order) return { error: 'الطلب غير موجود' }
-    if (order.created_by !== actor.id) return { error: 'تقدري تلغي الطلبات اللي انتي ضفتيها بس' }
     if (!EMPLOYEE_CANCELLABLE.includes(order.status)) return { error: 'الطلب دخل التجهيز، كلمي الأدمن عشان يلغيه' }
 
     const { data: updated, error } = await adminClient().from('orders')

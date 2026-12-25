@@ -24,7 +24,10 @@ export default async function EditOrderPage({ params }: { params: Promise<{ id: 
 
   if (!order) redirect('/dashboard')
 
-  const backHref = profile?.role === 'admin' ? '/dashboard/admin' : '/dashboard/employee'
+  // "طلباتي" lists only the employee's own orders, so after editing someone
+  // else's order go back to the all-orders page.
+  const isOwnOrder = order.created_by === user.id
+  const backHref = profile?.role === 'admin' || !isOwnOrder ? '/dashboard/admin' : '/dashboard/employee'
 
   return <EditOrderForm order={order as Order} backHref={backHref} />
 }
